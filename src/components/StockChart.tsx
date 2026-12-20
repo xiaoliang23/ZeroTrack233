@@ -277,6 +277,7 @@ function StockChart({
   // Chart type & timeframe
   const [localChartType, setLocalChartType] = useState<ChartType>(externalChartType);
   const [cycleType, setCycleType] = useState<"5M" | "60M" | "1D" | "1W" | "1M" | "1Y">("1D");
+  const [showExtendedHours, setShowExtendedHours] = useState<boolean>(true);
 
   useEffect(() => {
     setLocalChartType(externalChartType);
@@ -292,30 +293,52 @@ function StockChart({
     }
   }, [activeRange]);
 
-  // Patch candles with live real-time price updates
+  const hasExtendedCandles = useMemo(() => {
+    return Array.isArray(candles) && candles.some(c => c.session === "pre" || c.session === "post");
+  }, [candles]);
+
+  // Patch candles with live real-time price updates and respect extended-hours toggle
   const effectiveCandles = useMemo(() => {
     if (!candles || candles.length === 0) return [];
-    const copy = [...candles];
-    if (activeStock && activeStock.currentPrice > 0) {
+    const filtered = (!showExtendedHours && hasExtendedCandles)
+      ? candles.filter(c => !c.session || c.session === "regular")
+      : candles;
+    const base = filtered.length > 0 ? filtered : candles;
+    const copy = [...base];
+    if (activeStock && copy.length > 0) {
       const lastIdx = copy.length - 1;
       const origLast = copy[lastIdx];
-      const livePrice = activeStock.currentPrice;
+      const livePrice =
+        origLast.session === "post" && activeStock.postMarketPrice && activeStock.postMarketPrice > 0
+          ? activeStock.postMarketPrice
+          : origLast.session === "pre" && activeStock.preMarketPrice && activeStock.preMarketPrice > 0
+          ? activeStock.preMarketPrice
+          : activeStock.currentPrice > 0
+          ? activeStock.currentPrice
+          : 0;
 
-      const newHigh = Math.max(origLast.high || livePrice, livePrice, activeStock.high || livePrice);
-      const origLow = origLast.low > 0 ? origLast.low : livePrice;
-      const stockLow = activeStock.low > 0 ? activeStock.low : livePrice;
-      const newLow = Math.min(origLow, livePrice, stockLow);
+      if (livePrice > 0) {
+        const isRegularLast = !origLast.session || origLast.session === "regular";
+        const newHigh = Math.max(
+          origLast.high || livePrice,
+          livePrice,
+          isRegularLast && activeStock.high > 0 ? activeStock.high : livePrice
+        );
+        const origLow = origLast.low > 0 ? origLast.low : livePrice;
+        const stockLow = isRegularLast && activeStock.low > 0 ? activeStock.low : livePrice;
+        const newLow = Math.min(origLow, livePrice, stockLow);
 
-      copy[lastIdx] = {
-        ...origLast,
-        close: livePrice,
-        high: Number(newHigh.toFixed(2)),
-        low: Number(newLow.toFixed(2)),
-        volume: Math.max(origLast.volume || 0, activeStock.volume || 0),
-      };
+        copy[lastIdx] = {
+          ...origLast,
+          close: livePrice,
+          high: Number(newHigh.toFixed(2)),
+          low: Number(newLow.toFixed(2)),
+          volume: isRegularLast ? Math.max(origLast.volume || 0, activeStock.volume || 0) : (origLast.volume || 0),
+        };
+      }
     }
     return copy;
-  }, [candles, activeStock]);
+  }, [candles, activeStock, showExtendedHours, hasExtendedCandles]);
 
   // RequestAnimationFrame Data Drawing Scheduler:
   // Buffers raw data updates from parent component and synchronizes SVG redraws
@@ -1437,6 +1460,23 @@ function StockChart({
             ))}
           </div>
 
+          {/* Extended Hours (盘前盘后) Toggle */}
+          {hasExtendedCandles && (
+            <button
+              type="button"
+              onClick={() => setShowExtendedHours(prev => !prev)}
+              className={`px-2.5 py-1 rounded-lg font-bold transition text-xs cursor-pointer whitespace-nowrap border flex items-center gap-1 ${
+                showExtendedHours
+                  ? "bg-amber-500/15 text-amber-500 border-amber-500/35 shadow-2xs"
+                  : "bg-theme-panel text-theme-text-muted border-theme-border hover:text-theme-text-primary"
+              }`}
+              title="切换是否在K线图中显示盘前/盘后延伸时段走势"
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${showExtendedHours ? "bg-amber-400" : "bg-slate-500/60"}`} />
+              <span>盘前盘后</span>
+            </button>
+          )}
+
           {/* Chart Type Toggle (Candlestick, Hollow, Area, OHLC) */}
           <div className="flex bg-theme-panel p-0.5 rounded-lg border border-theme-border">
             <button
@@ -1622,7 +1662,20 @@ function StockChart({
               <span>{snappedCrosshair?.pointLabel && crosshairSnapMode !== "free" ? `准星吸附 · ${snappedCrosshair.pointLabel}` : "准星定位"}</span>
             </span>
           )}
-          <span><strong className="text-theme-text-muted font-normal text-xs">{isHovering ? "时间:" : "最新:"}</strong> <span className="price-digit text-theme-text-heading">{currentCandle.time || "--"}</span></span>
+          <span>
+            <strong className="text-theme-text-muted font-normal text-xs">{isHovering ? "时间:" : "最新:"}</strong>{" "}
+            <span className="price-digit text-theme-text-heading">{currentCandle.time || "--"}</span>
+            {currentCandle.session === "pre" && (
+              <span className="ml-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                盘前
+              </span>
+            )}
+            {currentCandle.session === "post" && (
+              <span className="ml-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">
+                盘后
+              </span>
+            )}
+          </span>
           <span><strong className="text-theme-text-muted font-normal text-xs">开:</strong> <span className="price-digit text-theme-text-heading">{currencySymbol}{displayOpen?.toFixed(2) || "--"}</span></span>
           <span><strong className="text-theme-text-muted font-normal text-xs">高:</strong> <span className="price-digit text-red-500">{currencySymbol}{displayHigh?.toFixed(2) || "--"}</span></span>
           <span><strong className="text-theme-text-muted font-normal text-xs">低:</strong> <span className="price-digit text-emerald-500">{currencySymbol}{displayLow?.toFixed(2) || "--"}</span></span>
@@ -1648,6 +1701,98 @@ function StockChart({
 
           <span><strong className="text-theme-text-muted font-normal text-xs">成交量:</strong> <span className="price-digit text-theme-text-heading">{((currentCandle.volume || 0) / 10000).toFixed(2)}万</span></span>
         </div>
+
+        {/* Row 1.5: Pre-Market & After-Hours Real-Time Session Quotes */}
+        {activeStock && (activeStock.preMarketPrice !== undefined || activeStock.postMarketPrice !== undefined) && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-1.5 pt-1.5 border-t border-theme-border/60 text-xs">
+            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+              activeStock.marketState === "PRE"
+                ? "bg-amber-500/15 text-amber-500 border-amber-500/30"
+                : activeStock.marketState === "REGULAR"
+                ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/30"
+                : activeStock.marketState === "POST"
+                ? "bg-indigo-500/15 text-indigo-400 border-indigo-500/30"
+                : "bg-theme-bg-hover text-theme-text-muted border-theme-border"
+            }`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${
+                activeStock.marketState === "PRE"
+                  ? "bg-amber-400 animate-pulse"
+                  : activeStock.marketState === "REGULAR"
+                  ? "bg-emerald-400 animate-pulse"
+                  : activeStock.marketState === "POST"
+                  ? "bg-indigo-400 animate-pulse"
+                  : "bg-slate-400"
+              }`} />
+              <span>
+                {activeStock.marketState === "PRE"
+                  ? "盘前交易中"
+                  : activeStock.marketState === "REGULAR"
+                  ? "盘中交易中"
+                  : activeStock.marketState === "POST"
+                  ? "盘后交易中"
+                  : "当前休市"}
+              </span>
+            </span>
+
+            {activeStock.preMarketPrice !== undefined && activeStock.preMarketPrice > 0 && (() => {
+              const preChg = activeStock.preMarketChange ?? (activeStock.prevClose > 0 ? activeStock.preMarketPrice - activeStock.prevClose : 0);
+              const prePct = activeStock.preMarketChangePercent ?? (activeStock.prevClose > 0 ? (preChg / activeStock.prevClose) * 100 : 0);
+              const preUp = preChg >= 0;
+              const preTimeStr = activeStock.preMarketTime
+                ? new Date(activeStock.preMarketTime * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hour12: false }) + " ET"
+                : "";
+              return (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-500 border border-amber-500/25 text-[10px] font-bold">
+                    盘前
+                  </span>
+                  <span className="price-digit font-bold text-theme-text-heading">
+                    {currencySymbol}{activeStock.preMarketPrice.toFixed(2)}
+                  </span>
+                  <span className={`price-digit font-semibold text-[11px] ${
+                    preUp
+                      ? isUpRed ? "text-red-500" : "text-emerald-500"
+                      : isUpRed ? "text-emerald-500" : "text-red-500"
+                  }`}>
+                    {preChg >= 0 ? "+" : ""}{currencySymbol}{preChg.toFixed(2)} ({prePct >= 0 ? "+" : ""}{prePct.toFixed(2)}%)
+                  </span>
+                  {preTimeStr && (
+                    <span className="text-[10px] text-theme-text-muted font-normal">{preTimeStr}</span>
+                  )}
+                </div>
+              );
+            })()}
+
+            {activeStock.postMarketPrice !== undefined && activeStock.postMarketPrice > 0 && (() => {
+              const postChg = activeStock.postMarketChange ?? (activeStock.currentPrice > 0 ? activeStock.postMarketPrice - activeStock.currentPrice : 0);
+              const postPct = activeStock.postMarketChangePercent ?? (activeStock.currentPrice > 0 ? (postChg / activeStock.currentPrice) * 100 : 0);
+              const postUp = postChg >= 0;
+              const postTimeStr = activeStock.postMarketTime
+                ? new Date(activeStock.postMarketTime * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hour12: false }) + " ET"
+                : "";
+              return (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/12 text-indigo-400 border border-indigo-500/25 text-[10px] font-bold">
+                    盘后
+                  </span>
+                  <span className="price-digit font-bold text-theme-text-heading">
+                    {currencySymbol}{activeStock.postMarketPrice.toFixed(2)}
+                  </span>
+                  <span className={`price-digit font-semibold text-[11px] ${
+                    postUp
+                      ? isUpRed ? "text-red-500" : "text-emerald-500"
+                      : isUpRed ? "text-emerald-500" : "text-red-500"
+                  }`}>
+                    {postChg >= 0 ? "+" : ""}{currencySymbol}{postChg.toFixed(2)} ({postPct >= 0 ? "+" : ""}{postPct.toFixed(2)}%)
+                  </span>
+                  {postTimeStr && (
+                    <span className="text-[10px] text-theme-text-muted font-normal">{postTimeStr}</span>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        )}
 
         {/* Row 2: Overlay & Sub-chart Indicator Values */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 pt-1.5 border-t border-theme-border/60 text-[11px]">
@@ -1785,6 +1930,53 @@ function StockChart({
 
           {/* Main Chart Area */}
           <g clipPath="url(#mainChartClip)">
+            {/* Extended-Hours Session Shading Bands (盘前 / 盘后) */}
+            {showExtendedHours && hasExtendedCandles && (() => {
+              const bands: { session: "pre" | "post"; startIdx: number; endIdx: number }[] = [];
+              let cur: { session: "pre" | "post"; startIdx: number; endIdx: number } | null = null;
+              for (let i = 0; i < displayedCandles.length; i++) {
+                const s = displayedCandles[i]?.session;
+                if (s === "pre" || s === "post") {
+                  if (cur && cur.session === s) {
+                    cur.endIdx = i;
+                  } else {
+                    if (cur) bands.push(cur);
+                    cur = { session: s, startIdx: i, endIdx: i };
+                  }
+                } else if (cur) {
+                  bands.push(cur);
+                  cur = null;
+                }
+              }
+              if (cur) bands.push(cur);
+              return bands.map((b, bi) => {
+                const x1 = getCenterX(b.startIdx) - candleSlotWidth / 2;
+                const x2 = getCenterX(b.endIdx) + candleSlotWidth / 2;
+                const w = Math.max(0, x2 - x1);
+                if (x2 < 0 || x1 > chartWidth || w <= 0) return null;
+                const isPre = b.session === "pre";
+                const fillColor = isPre ? "rgba(245, 158, 11, 0.065)" : "rgba(99, 102, 241, 0.075)";
+                const labelColor = isPre ? "rgba(245, 158, 11, 0.85)" : "rgba(129, 140, 248, 0.9)";
+                return (
+                  <g key={`ext-band-${b.session}-${bi}`} pointerEvents="none">
+                    <rect x={x1} y={0} width={w} height={mainHeight} fill={fillColor} />
+                    {w >= 32 && (
+                      <text
+                        x={x1 + w / 2}
+                        y={14}
+                        textAnchor="middle"
+                        fontSize={10}
+                        fontWeight={600}
+                        fill={labelColor}
+                      >
+                        {isPre ? "盘前" : "盘后"}
+                      </text>
+                    )}
+                  </g>
+                );
+              });
+            })()}
+
             {/* Area Chart Mode */}
             {localChartType === "area" && (
               <>

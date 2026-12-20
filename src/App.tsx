@@ -45,6 +45,7 @@ import PortfolioCorrelationMatrix from "./components/PortfolioCorrelationMatrix"
 import PortfolioTrendChart from "./components/PortfolioTrendChart";
 import DividendCalendar from "./components/DividendCalendar";
 import CloudSync from "./components/CloudSync";
+import { GitHubSyncHeaderButton } from "./components/GitHubSyncModal";
 import AuthGuard from "./components/AuthGuard";
 import { getStoredUser, loadUserPortfolio, saveUserPortfolio, CloudUser, UserPortfolioData, USER_DATA_PREFIX, CLEAN_DEFAULT_PORTFOLIO } from "./utils/authEngine";
 import CalendarHeatmap, { DailyPnL } from "./components/CalendarHeatmap";
@@ -865,7 +866,18 @@ export default function App() {
         pnl,
         pnlPercent,
         dividends,
-        history: stock?.history || [], sector: getSector(raw.symbol, stock ? stock.name : raw.symbol)
+        history: stock?.history || [],
+        sector: getSector(raw.symbol, stock ? stock.name : raw.symbol),
+        hasPrePostMarketData: stock?.hasPrePostMarketData,
+        marketState: stock?.marketState,
+        preMarketPrice: stock?.preMarketPrice,
+        preMarketChange: stock?.preMarketChange,
+        preMarketChangePercent: stock?.preMarketChangePercent,
+        preMarketTime: stock?.preMarketTime,
+        postMarketPrice: stock?.postMarketPrice,
+        postMarketChange: stock?.postMarketChange,
+        postMarketChangePercent: stock?.postMarketChangePercent,
+        postMarketTime: stock?.postMarketTime,
       };
     });
 
@@ -881,7 +893,10 @@ export default function App() {
             pOld.quantity !== pNew.quantity ||
             pOld.buyPrice !== pNew.buyPrice ||
             pOld.currentPrice !== pNew.currentPrice ||
-            pOld.dividends !== pNew.dividends
+            pOld.dividends !== pNew.dividends ||
+            pOld.preMarketPrice !== pNew.preMarketPrice ||
+            pOld.postMarketPrice !== pNew.postMarketPrice ||
+            pOld.marketState !== pNew.marketState
           ) {
             changed = true;
             break;
@@ -892,6 +907,60 @@ export default function App() {
       return populated;
     });
   }, [rawPositions, stocks]);
+
+  // Compact helper to display latest pre-market / after-hours quote with tooltip for both sessions
+  const renderExtendedQuoteTag = useCallback((
+    item: {
+      symbol: string;
+      marketState?: string;
+      preMarketPrice?: number;
+      preMarketChange?: number;
+      preMarketChangePercent?: number;
+      postMarketPrice?: number;
+      postMarketChange?: number;
+      postMarketChangePercent?: number;
+    },
+    curr: string
+  ) => {
+    const hasPre = typeof item.preMarketPrice === "number" && item.preMarketPrice > 0;
+    const hasPost = typeof item.postMarketPrice === "number" && item.postMarketPrice > 0;
+    if (!hasPre && !hasPost) return null;
+
+    const showPre = item.marketState === "PRE" ? hasPre : !hasPost;
+    const label = showPre ? "盘前" : "盘后";
+    const price = showPre ? item.preMarketPrice! : item.postMarketPrice!;
+    const pct = (showPre ? item.preMarketChangePercent : item.postMarketChangePercent) ?? 0;
+    const isExtUp = pct >= 0;
+    const colorCls = isExtUp
+      ? (isUpRed ? "text-red-500 dark:text-red-400" : "text-emerald-500 dark:text-emerald-400")
+      : (isUpRed ? "text-emerald-500 dark:text-emerald-400" : "text-red-500 dark:text-red-400");
+    const badgeCls = showPre
+      ? "text-amber-500 bg-amber-500/10 border-amber-500/25"
+      : "text-indigo-400 bg-indigo-500/10 border-indigo-500/25";
+
+    const tooltipParts: string[] = [];
+    if (hasPre) {
+      const pPct = item.preMarketChangePercent ?? 0;
+      tooltipParts.push(`盘前: ${curr}${item.preMarketPrice!.toFixed(2)} (${pPct >= 0 ? "+" : ""}${pPct.toFixed(2)}%)`);
+    }
+    if (hasPost) {
+      const poPct = item.postMarketChangePercent ?? 0;
+      tooltipParts.push(`盘后: ${curr}${item.postMarketPrice!.toFixed(2)} (${poPct >= 0 ? "+" : ""}${poPct.toFixed(2)}%)`);
+    }
+
+    return (
+      <div
+        className="flex items-center justify-end gap-1 text-[10px] font-mono leading-tight whitespace-nowrap"
+        title={tooltipParts.join(" | ")}
+      >
+        <span className={`px-1 py-0.2 rounded border text-[9px] font-bold ${badgeCls}`}>{label}</span>
+        <span className="text-theme-text-secondary font-semibold">{curr}{price.toFixed(2)}</span>
+        <span className={`font-semibold ${colorCls}`}>
+          {pct >= 0 ? "+" : ""}{pct.toFixed(2)}%
+        </span>
+      </div>
+    );
+  }, [isUpRed]);
 
   // --- Handle AI Analysis Request (Client-Side Gemini) ---
   const handleGenerateAI = async (thinkingMode: boolean, image: { base64: string; mimeType: string } | null) => {
@@ -1295,6 +1364,20 @@ export default function App() {
               </span>
             </button>
 
+            {/* Prominent GitHub Sync Button */}
+            <GitHubSyncHeaderButton
+              data={{
+                watchlist,
+                positions: rawPositions,
+                priceAlerts: alerts,
+                theme,
+                isUpRed,
+                pnlLossAlertEnabled,
+                pnlLossAlertThreshold,
+              }}
+              onRemoteUpdate={handleRemoteUpdate}
+            />
+
             {/* Cloud Sync */}
             <CloudSync 
               data={{ watchlist, positions: rawPositions, priceAlerts: alerts, theme, isUpRed, pnlLossAlertEnabled, pnlLossAlertThreshold, _ownerUid: dataOwnerUid }} 
@@ -1404,6 +1487,28 @@ export default function App() {
                             {type.label}
                           </button>
                         ))}
+                      </div>
+                    </div>
+
+                    {/* GitHub Sync in Settings Dropdown */}
+                    <div className="pt-2 border-t border-theme-border/60">
+                      <div className="text-[10px] font-bold text-theme-text-muted uppercase tracking-wider mb-1.5 flex items-center justify-between">
+                        <span>多端数据仓库绑定</span>
+                        <span className="text-[9px] text-emerald-400 font-mono">GitHub Sync</span>
+                      </div>
+                      <div className="w-full flex">
+                        <GitHubSyncHeaderButton
+                          data={{
+                            watchlist,
+                            positions: rawPositions,
+                            priceAlerts: alerts,
+                            theme,
+                            isUpRed,
+                            pnlLossAlertEnabled,
+                            pnlLossAlertThreshold,
+                          }}
+                          onRemoteUpdate={handleRemoteUpdate}
+                        />
                       </div>
                     </div>
 
@@ -1864,6 +1969,10 @@ export default function App() {
                         <td className="py-3.5 text-right font-mono text-theme-text-heading">
                           <div className="flex flex-col items-end gap-1">
                             <PriceTicker price={p.currentPrice} isUpRed={isUpRed} />
+                            {renderExtendedQuoteTag(
+                              p,
+                              p.symbol.endsWith(".HK") ? "HK$" : (p.symbol.endsWith(".SH") || p.symbol.endsWith(".SZ") || p.symbol.endsWith(".SS")) ? "¥" : "$"
+                            )}
                             <AnimatedSparkline history={p.history || []} isPnLPositive={isPnLPositive} isUpRed={isUpRed} />
                           </div>
                         </td>
@@ -1985,7 +2094,7 @@ export default function App() {
                           <div className="font-mono font-semibold text-sm sm:text-base text-theme-text-heading">
                             ${p.currentPrice.toFixed(2)}
                           </div>
-                          <div className="mt-0.5">
+                          <div className="mt-0.5 flex flex-col items-end gap-0.5">
                             <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-semibold font-mono text-[10px] sm:text-xs border shadow-2xs ${
                               isPnLPositive
                                 ? isUpRed ? "bg-red-500/15 text-red-500 border-red-500/30 dark:bg-red-500/25 dark:text-red-400 dark:border-red-500/40" : "bg-emerald-500/15 text-emerald-500 border-emerald-500/30 dark:bg-emerald-500/25 dark:text-emerald-400 dark:border-emerald-500/40"
@@ -1995,6 +2104,10 @@ export default function App() {
                               <span className="opacity-40">|</span>
                               <span><AnimatedNumber value={p.pnlPercent} isUpRed={isUpRed} isPercent={true} flashThreshold={0.01} formatter={(v) => (v >= 0 ? "+" : "") + v.toFixed(2) + "%"} /></span>
                             </span>
+                            {renderExtendedQuoteTag(
+                              p,
+                              p.symbol.endsWith(".HK") ? "HK$" : (p.symbol.endsWith(".SH") || p.symbol.endsWith(".SZ") || p.symbol.endsWith(".SS")) ? "¥" : "$"
+                            )}
                           </div>
                         </div>
                       </div>
@@ -2475,9 +2588,9 @@ export default function App() {
                         <div className="text-xs text-theme-text-muted truncate max-w-[130px] font-sans">{s.name}</div>
                       </div>
 
-                      <div className="text-right font-mono">
+                      <div className="text-right font-mono shrink-0">
                         <div className="text-sm md:text-base font-semibold text-theme-text-heading">{symCurr}{s.currentPrice.toFixed(2)}</div>
-                        <div className="mt-0.5">
+                        <div className="mt-0.5 flex flex-col items-end gap-0.5">
                           <span className={`inline-block px-2 py-0.5 rounded-md font-semibold font-mono text-xs border shadow-2xs ${
                             isPositive
                               ? isUpRed ? "bg-red-500/15 text-red-500 border-red-500/30 dark:bg-red-500/25 dark:text-red-400 dark:border-red-500/40" : "bg-emerald-500/15 text-emerald-500 border-emerald-500/30 dark:bg-emerald-500/25 dark:text-emerald-400 dark:border-emerald-500/40"
@@ -2485,6 +2598,7 @@ export default function App() {
                           }`}>
                             {isPositive ? "+" : ""}{changePercent.toFixed(2)}%
                           </span>
+                          {renderExtendedQuoteTag(s, symCurr)}
                         </div>
                       </div>
                     </div>

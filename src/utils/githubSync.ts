@@ -415,3 +415,37 @@ export async function pullFromGitHubRepo(
     html_url: fileData.html_url,
   };
 }
+
+export interface GitHubRepoItem {
+  name: string;
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+}
+
+/**
+ * Fetch user repositories to easily choose a repo for binding
+ */
+export async function fetchUserRepos(token: string): Promise<GitHubRepoItem[]> {
+  const cleanToken = token.trim();
+  try {
+    const res = await fetch('https://api.github.com/user/repos?sort=updated&per_page=50', {
+      headers: {
+        Authorization: `Bearer ${cleanToken}`,
+        Accept: 'application/vnd.github.v3+json',
+      },
+    });
+    if (res.ok) {
+      const data = await safeParseJson(res);
+      if (Array.isArray(data)) {
+        return data.map((r: any) => ({
+          name: r.name,
+          full_name: r.full_name,
+          private: r.private,
+          default_branch: r.default_branch || 'main',
+        }));
+      }
+    }
+  } catch {}
+  return [];
+}

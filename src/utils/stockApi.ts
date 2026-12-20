@@ -14,6 +14,16 @@ export interface Stock {
   changePercent?: number;
   history?: number[];
   lastUpdated?: number;
+  hasPrePostMarketData?: boolean;
+  marketState?: "PRE" | "REGULAR" | "POST" | "CLOSED";
+  preMarketPrice?: number;
+  preMarketChange?: number;
+  preMarketChangePercent?: number;
+  preMarketTime?: number;
+  postMarketPrice?: number;
+  postMarketChange?: number;
+  postMarketChangePercent?: number;
+  postMarketTime?: number;
 }
 
 export interface Candle {
@@ -23,6 +33,7 @@ export interface Candle {
   low: number;
   close: number;
   volume: number;
+  session?: "pre" | "regular" | "post";
 }
 
 export interface NewsItem {

@@ -94,6 +94,16 @@ interface Stock {
   changePercent?: number;
   history?: number[];
   lastUpdated?: number;
+  hasPrePostMarketData?: boolean;
+  marketState?: "PRE" | "REGULAR" | "POST" | "CLOSED";
+  preMarketPrice?: number;
+  preMarketChange?: number;
+  preMarketChangePercent?: number;
+  preMarketTime?: number;
+  postMarketPrice?: number;
+  postMarketChange?: number;
+  postMarketChangePercent?: number;
+  postMarketTime?: number;
 }
 
 const STOCKS: Stock[] = [
@@ -512,6 +522,134 @@ function toTencentCode(sym: string): string {
 
 const symbolLastUpdated = new Map<string, number>();
 
+function isExtendedMarketSupportedSymbol(sym: string): boolean {
+  const s = sym.trim().toUpperCase();
+  return !s.endsWith(".HK") && !s.endsWith(".SH") && !s.endsWith(".SZ") && !s.endsWith(".SS");
+}
+
+function classifyTimestampSession(
+  t: number,
+  tradingPeriods: any,
+  currentTradingPeriod: any
+): "pre" | "regular" | "post" {
+  // Check tradingPeriods arrays if present (handles multi-day intraday ranges like 60M / 1D)
+  if (tradingPeriods) {
+    const checkList = (arr: any): boolean => {
+      if (!Array.isArray(arr)) return false;
+      for (const dayOrItem of arr) {
+        if (Array.isArray(dayOrItem)) {
+          for (const p of dayOrItem) {
+            if (p && typeof p.start === "number" && typeof p.end === "number" && p.end > p.start) {
+              if (t >= p.start && t < p.end) return true;
+            }
+          }
+        } else if (dayOrItem && typeof dayOrItem.start === "number" && typeof dayOrItem.end === "number" && dayOrItem.end > dayOrItem.start) {
+          if (t >= dayOrItem.start && t < dayOrItem.end) return true;
+        }
+      }
+      return false;
+    };
+    if (checkList(tradingPeriods.pre)) return "pre";
+    if (checkList(tradingPeriods.regular)) return "regular";
+    if (checkList(tradingPeriods.post)) return "post";
+  }
+
+  // Fallback to currentTradingPeriod
+  const tp = currentTradingPeriod;
+  if (tp) {
+    if (tp.pre && tp.pre.end > tp.pre.start && t >= tp.pre.start && t < tp.pre.end) return "pre";
+    if (tp.regular && tp.regular.end > tp.regular.start && t >= tp.regular.start && t < tp.regular.end) return "regular";
+    if (tp.post && tp.post.end > tp.post.start && t >= tp.post.start && t <= tp.post.end) return "post";
+  }
+
+  return "regular";
+}
+
+function extractExtendedMarketData(
+  sym: string,
+  result: any,
+  prevClose: number,
+  regularPrice: number
+): {
+  regularOpen?: number;
+  hasPrePostMarketData: boolean;
+  marketState: "PRE" | "REGULAR" | "POST" | "CLOSED";
+  preMarketPrice?: number;
+  preMarketChange?: number;
+  preMarketChangePercent?: number;
+  preMarketTime?: number;
+  postMarketPrice?: number;
+  postMarketChange?: number;
+  postMarketChangePercent?: number;
+  postMarketTime?: number;
+} {
+  const meta = result?.meta || {};
+  const tp = meta.currentTradingPeriod;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  let marketState: "PRE" | "REGULAR" | "POST" | "CLOSED" = "CLOSED";
+  if (tp?.pre && tp.pre.end > tp.pre.start && nowSec >= tp.pre.start && nowSec < tp.pre.end) {
+    marketState = "PRE";
+  } else if (tp?.regular && tp.regular.end > tp.regular.start && nowSec >= tp.regular.start && nowSec < tp.regular.end) {
+    marketState = "REGULAR";
+  } else if (tp?.post && tp.post.end > tp.post.start && nowSec >= tp.post.start && nowSec <= tp.post.end) {
+    marketState = "POST";
+  }
+
+  const supportsExtended = isExtendedMarketSupportedSymbol(sym) && meta.hasPrePostMarketData === true;
+  const timestamps: number[] = Array.isArray(result?.timestamp) ? result.timestamp : [];
+  const quotes = result?.indicators?.quote?.[0] || {};
+
+  let regularOpen: number | undefined;
+  let lastPre: { t: number; c: number } | null = null;
+  let lastPost: { t: number; c: number } | null = null;
+
+  for (let i = 0; i < timestamps.length; i++) {
+    const t = timestamps[i];
+    const c = quotes.close?.[i];
+    const o = quotes.open?.[i];
+
+    const isReg = tp?.regular && tp.regular.end > tp.regular.start && t >= tp.regular.start && t < tp.regular.end;
+    if (isReg && regularOpen === undefined && typeof o === "number" && !isNaN(o) && o > 0) {
+      regularOpen = Number(o.toFixed(2));
+    }
+
+    if (!supportsExtended || typeof c !== "number" || isNaN(c) || c <= 0) continue;
+
+    if (tp?.pre && tp.pre.end > tp.pre.start && t >= tp.pre.start && t < tp.pre.end) {
+      lastPre = { t, c };
+    } else if (tp?.post && tp.post.end > tp.post.start && t >= tp.post.start && t <= tp.post.end) {
+      lastPost = { t, c };
+    }
+  }
+
+  const out: ReturnType<typeof extractExtendedMarketData> = {
+    regularOpen,
+    hasPrePostMarketData: supportsExtended && (Boolean(lastPre) || Boolean(lastPost)),
+    marketState,
+  };
+
+  if (lastPre && prevClose > 0) {
+    const prePrice = Number(lastPre.c.toFixed(2));
+    const preChange = Number((prePrice - prevClose).toFixed(2));
+    out.preMarketPrice = prePrice;
+    out.preMarketChange = preChange;
+    out.preMarketChangePercent = Number(((preChange / prevClose) * 100).toFixed(2));
+    out.preMarketTime = lastPre.t;
+  }
+
+  if (lastPost && regularPrice > 0) {
+    const postPrice = Number(lastPost.c.toFixed(2));
+    const postChange = Number((postPrice - regularPrice).toFixed(2));
+    out.postMarketPrice = postPrice;
+    out.postMarketChange = postChange;
+    out.postMarketChangePercent = Number(((postChange / regularPrice) * 100).toFixed(2));
+    out.postMarketTime = lastPost.t;
+  }
+
+  return out;
+}
+
 async function syncRealtimeQuotes(symbols: string[]): Promise<void> {
   if (!symbols || symbols.length === 0) return;
 
@@ -519,29 +657,33 @@ async function syncRealtimeQuotes(symbols: string[]): Promise<void> {
   const validSymbols = Array.from(new Set(symbols.map(s => s.trim().toUpperCase()).filter(Boolean)));
   const unupdated: string[] = [];
 
-  // 1. Primary Engine: Parallel Yahoo Finance queries in chunks of 10
+  // 1. Primary Engine: Parallel Yahoo Finance queries in chunks of 10 (with pre/post extended data)
   const CHUNK_SIZE = 10;
   for (let i = 0; i < validSymbols.length; i += CHUNK_SIZE) {
     const chunk = validSymbols.slice(i, i + CHUNK_SIZE);
     await Promise.allSettled(chunk.map(async (sym) => {
       try {
         const yahooSym = toYahooSymbol(sym);
-        const res = await fetch(`https://query2.finance.yahoo.com/v8/finance/chart/${yahooSym}?range=1d&interval=1d`, {
+        const includePrePost = isExtendedMarketSupportedSymbol(sym);
+        const url = `https://query2.finance.yahoo.com/v8/finance/chart/${yahooSym}?range=1d&interval=5m${includePrePost ? "&includePrePost=true" : ""}`;
+        const res = await fetch(url, {
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, Gecko) Chrome/122.0.0.0 Safari/537.36'
           },
-          signal: AbortSignal.timeout(4000)
+          signal: AbortSignal.timeout(4500)
         });
         if (res.ok) {
           const data = await res.json();
-          const meta = data?.chart?.result?.[0]?.meta;
+          const result = data?.chart?.result?.[0];
+          const meta = result?.meta;
           const price = meta?.regularMarketPrice || meta?.fulldayPrice || meta?.postMarketPrice || 0;
           if (meta && price > 0) {
             symbolLastUpdated.set(sym, now);
             const prevClose = meta.chartPreviousClose || meta.previousClose || meta.regularMarketPreviousClose || price;
             const high = meta.regularMarketDayHigh || price;
             const low = meta.regularMarketDayLow || price;
-            const open = meta.regularMarketDayOpen || meta.chartPreviousClose || price;
+            const ext = extractExtendedMarketData(sym, result, prevClose, price);
+            const open = meta.regularMarketDayOpen || ext.regularOpen || meta.chartPreviousClose || price;
             const volume = meta.regularMarketVolume || 0;
             const name = meta.longName || meta.shortName;
 
@@ -554,6 +696,20 @@ async function syncRealtimeQuotes(symbols: string[]): Promise<void> {
               stock.low = low;
               stock.volume = volume;
               stock.lastUpdated = now;
+              stock.hasPrePostMarketData = ext.hasPrePostMarketData;
+              stock.marketState = ext.marketState;
+              if (ext.preMarketPrice !== undefined) {
+                stock.preMarketPrice = ext.preMarketPrice;
+                stock.preMarketChange = ext.preMarketChange;
+                stock.preMarketChangePercent = ext.preMarketChangePercent;
+                stock.preMarketTime = ext.preMarketTime;
+              }
+              if (ext.postMarketPrice !== undefined) {
+                stock.postMarketPrice = ext.postMarketPrice;
+                stock.postMarketChange = ext.postMarketChange;
+                stock.postMarketChangePercent = ext.postMarketChangePercent;
+                stock.postMarketTime = ext.postMarketTime;
+              }
               if (name && (!stock.name || stock.name === sym)) {
                 stock.name = `${name} (${sym})`;
               }
@@ -572,7 +728,17 @@ async function syncRealtimeQuotes(symbols: string[]): Promise<void> {
                 low,
                 volume,
                 lastUpdated: now,
-                history: Array(15).fill(price)
+                history: Array(15).fill(price),
+                hasPrePostMarketData: ext.hasPrePostMarketData,
+                marketState: ext.marketState,
+                preMarketPrice: ext.preMarketPrice,
+                preMarketChange: ext.preMarketChange,
+                preMarketChangePercent: ext.preMarketChangePercent,
+                preMarketTime: ext.preMarketTime,
+                postMarketPrice: ext.postMarketPrice,
+                postMarketChange: ext.postMarketChange,
+                postMarketChangePercent: ext.postMarketChangePercent,
+                postMarketTime: ext.postMarketTime,
               });
             }
             return;
@@ -865,25 +1031,30 @@ app.get("/api/stocks/quote/:symbol", async (req, res) => {
   const symbol = req.params.symbol.toUpperCase();
   try {
     let quote: any = { symbol };
+    let ext: ReturnType<typeof extractExtendedMarketData> | null = null;
     try {
       const yahooSym = toYahooSymbol(symbol);
-      const res = await fetch(`https://query2.finance.yahoo.com/v8/finance/chart/${yahooSym}?range=1d&interval=1d`, { 
+      const includePrePost = isExtendedMarketSupportedSymbol(symbol);
+      const url = `https://query2.finance.yahoo.com/v8/finance/chart/${yahooSym}?range=1d&interval=5m${includePrePost ? "&includePrePost=true" : ""}`;
+      const res = await fetch(url, { 
         headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, Gecko) Chrome/122.0.0.0 Safari/537.36' },
-        signal: AbortSignal.timeout(4000)
+        signal: AbortSignal.timeout(4500)
       });
       if (res.ok) {
         const data = await res.json();
-        const meta = data?.chart?.result?.[0]?.meta;
+        const result = data?.chart?.result?.[0];
+        const meta = result?.meta;
         if (meta) {
           const price = meta.regularMarketPrice || meta.fulldayPrice || meta.postMarketPrice || 0;
           const prevClose = meta.chartPreviousClose || meta.previousClose || meta.regularMarketPreviousClose || price;
+          ext = extractExtendedMarketData(symbol, result, prevClose, price);
           quote = {
             symbol,
             longName: meta.longName || meta.shortName || symbol,
             shortName: meta.shortName || meta.longName || symbol,
             regularMarketPrice: price,
             regularMarketPreviousClose: prevClose,
-            regularMarketDayOpen: meta.regularMarketDayOpen || meta.chartPreviousClose || price,
+            regularMarketDayOpen: meta.regularMarketDayOpen || ext.regularOpen || meta.chartPreviousClose || price,
             regularMarketDayHigh: meta.regularMarketDayHigh || price,
             regularMarketDayLow: meta.regularMarketDayLow || price,
             regularMarketVolume: meta.regularMarketVolume || 0
@@ -904,7 +1075,7 @@ app.get("/api/stocks/quote/:symbol", async (req, res) => {
     const low = quote.regularMarketDayLow || (existing as any)?.low || price;
     const volume = quote.regularMarketVolume || (existing as any)?.volume || 0;
 
-    const stockData = {
+    const stockData: Stock = {
       symbol: quote.symbol,
       name: resolvedName,
       basePrice: prevClose,
@@ -914,7 +1085,17 @@ app.get("/api/stocks/quote/:symbol", async (req, res) => {
       high,
       low,
       volume,
-      lastUpdated: Date.now()
+      lastUpdated: Date.now(),
+      hasPrePostMarketData: ext?.hasPrePostMarketData ?? (existing as any)?.hasPrePostMarketData,
+      marketState: ext?.marketState ?? (existing as any)?.marketState,
+      preMarketPrice: ext?.preMarketPrice ?? (existing as any)?.preMarketPrice,
+      preMarketChange: ext?.preMarketChange ?? (existing as any)?.preMarketChange,
+      preMarketChangePercent: ext?.preMarketChangePercent ?? (existing as any)?.preMarketChangePercent,
+      preMarketTime: ext?.preMarketTime ?? (existing as any)?.preMarketTime,
+      postMarketPrice: ext?.postMarketPrice ?? (existing as any)?.postMarketPrice,
+      postMarketChange: ext?.postMarketChange ?? (existing as any)?.postMarketChange,
+      postMarketChangePercent: ext?.postMarketChangePercent ?? (existing as any)?.postMarketChangePercent,
+      postMarketTime: ext?.postMarketTime ?? (existing as any)?.postMarketTime,
     };
     
     // Update local cache
@@ -922,14 +1103,28 @@ app.get("/api/stocks/quote/:symbol", async (req, res) => {
     if (stockInCache) {
       if (stockData.currentPrice > 0) stockInCache.currentPrice = stockData.currentPrice;
       if (stockData.prevClose > 0) stockInCache.prevClose = stockData.prevClose;
-      if (stockData.open > 0) stockInCache.open = stockData.open;
+      if (stockData.open && stockData.open > 0) stockInCache.open = stockData.open;
       if (stockData.high > 0) stockInCache.high = stockData.high;
       if (stockData.low > 0) stockInCache.low = stockData.low;
       if (stockData.volume > 0) stockInCache.volume = stockData.volume;
       stockInCache.lastUpdated = Date.now();
+      stockInCache.hasPrePostMarketData = stockData.hasPrePostMarketData;
+      stockInCache.marketState = stockData.marketState;
+      if (stockData.preMarketPrice !== undefined) {
+        stockInCache.preMarketPrice = stockData.preMarketPrice;
+        stockInCache.preMarketChange = stockData.preMarketChange;
+        stockInCache.preMarketChangePercent = stockData.preMarketChangePercent;
+        stockInCache.preMarketTime = stockData.preMarketTime;
+      }
+      if (stockData.postMarketPrice !== undefined) {
+        stockInCache.postMarketPrice = stockData.postMarketPrice;
+        stockInCache.postMarketChange = stockData.postMarketChange;
+        stockInCache.postMarketChangePercent = stockData.postMarketChangePercent;
+        stockInCache.postMarketTime = stockData.postMarketTime;
+      }
       if (resolvedName && resolvedName !== symbol) stockInCache.name = resolvedName;
     } else {
-      (stockData as any).history = Array(15).fill(stockData.currentPrice || 0);
+      stockData.history = Array(15).fill(stockData.currentPrice || 0);
       STOCKS.push(stockData);
     }
     
@@ -1003,7 +1198,14 @@ app.get("/api/stocks/candles/:symbol", async (req, res) => {
       interval = "1mo";
     }
 
-    const resYahoo = await fetch(`https://query2.finance.yahoo.com/v8/finance/chart/${yahooSym}?period1=${Math.floor(period1.getTime()/1000)}&period2=${Math.floor(period2.getTime()/1000)}&interval=${interval}`, { 
+    const isIntraday = range === "5M" || range === "60M" || range === "1D";
+    const includePrePost = isIntraday && isExtendedMarketSupportedSymbol(symbol) && req.query.includePrePost !== "false";
+
+    const chartQuery = (range === "5M" || range === "1D")
+      ? `range=1d&interval=5m${includePrePost ? "&includePrePost=true" : ""}`
+      : `period1=${Math.floor(period1.getTime()/1000)}&period2=${Math.floor(period2.getTime()/1000)}&interval=${interval}${includePrePost ? "&includePrePost=true" : ""}`;
+
+    const resYahoo = await fetch(`https://query2.finance.yahoo.com/v8/finance/chart/${yahooSym}?${chartQuery}`, { 
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, Gecko) Chrome/120.0.0.0 Safari/537.36' },
       signal: AbortSignal.timeout(5000)
     });
@@ -1011,6 +1213,7 @@ app.get("/api/stocks/candles/:symbol", async (req, res) => {
       const data = await resYahoo.json();
       const result = data?.chart?.result?.[0];
       if (result && result.timestamp && result.indicators?.quote?.[0]) {
+        const meta = result.meta || {};
         const quotes = result.indicators.quote[0];
         const timestamps = result.timestamp;
         const stock = STOCKS.find(s => s.symbol === symbol);
@@ -1098,22 +1301,38 @@ app.get("/api/stocks/candles/:symbol", async (req, res) => {
             dateStr = time.toLocaleDateString("zh-CN", { month: '2-digit', day: '2-digit' });
           }
 
+          const session: "pre" | "regular" | "post" = (includePrePost && meta.hasPrePostMarketData === true)
+            ? classifyTimestampSession(t, meta.tradingPeriods, meta.currentTradingPeriod)
+            : "regular";
+
           candles.push({
             time: dateStr,
             open: Number(openVal.toFixed(2)),
             high: Number(highVal.toFixed(2)),
             low: Number(lowVal.toFixed(2)),
             close: Number(closeVal.toFixed(2)),
-            volume: Math.round(volVal)
+            volume: Math.round(volVal),
+            session
           });
         }
 
-        // Sync last candle with current real-time stock price
-        if (stock && stock.currentPrice > 0 && candles.length > 0) {
+        // Sync last candle with the matching session's live real-time price
+        if (stock && candles.length > 0) {
           const lastIdx = candles.length - 1;
-          candles[lastIdx].close = stock.currentPrice;
-          if (stock.currentPrice > candles[lastIdx].high) candles[lastIdx].high = stock.currentPrice;
-          if (stock.currentPrice < candles[lastIdx].low && candles[lastIdx].low > 0) candles[lastIdx].low = stock.currentPrice;
+          const lastSession = candles[lastIdx].session;
+          const liveSessionPrice =
+            lastSession === "post" && stock.postMarketPrice && stock.postMarketPrice > 0
+              ? stock.postMarketPrice
+              : lastSession === "pre" && stock.preMarketPrice && stock.preMarketPrice > 0
+              ? stock.preMarketPrice
+              : lastSession !== "post" && lastSession !== "pre" && stock.currentPrice > 0
+              ? stock.currentPrice
+              : 0;
+          if (liveSessionPrice > 0) {
+            candles[lastIdx].close = liveSessionPrice;
+            if (liveSessionPrice > candles[lastIdx].high) candles[lastIdx].high = liveSessionPrice;
+            if (liveSessionPrice < candles[lastIdx].low && candles[lastIdx].low > 0) candles[lastIdx].low = liveSessionPrice;
+          }
         }
 
         return res.json(candles);
@@ -2408,6 +2627,131 @@ app.post('/api/auth/reset-password', async (req, res) => {
   } catch (err: any) {
     console.error('Reset password error:', err);
     res.status(500).json({ error: '重置密码失败，请稍后重试' });
+  }
+});
+
+// 3.5. GitHub OAuth: Construct authorization URL (skill oauth-integration)
+app.get('/api/auth/github/url', (req, res) => {
+  const clientId = process.env.GITHUB_CLIENT_ID || process.env.CLIENT_ID;
+  const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+  const redirectUri = `${baseUrl}/auth/github/callback`;
+
+  if (!clientId) {
+    return res.json({
+      configured: false,
+      message: 'GitHub OAuth Client ID 尚未配置，支持直接使用 Personal Access Token 令牌',
+      redirectUri
+    });
+  }
+
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    scope: 'repo gist user:email',
+  });
+
+  const authUrl = `https://github.com/login/oauth/authorize?${params.toString()}`;
+  res.json({
+    configured: true,
+    url: authUrl,
+    redirectUri
+  });
+});
+
+// 3.6. GitHub OAuth Callback (with popup window.opener postMessage)
+app.get(['/auth/github/callback', '/auth/github/callback/'], async (req, res) => {
+  const { code } = req.query;
+  const clientId = process.env.GITHUB_CLIENT_ID || process.env.CLIENT_ID;
+  const clientSecret = process.env.GITHUB_CLIENT_SECRET || process.env.CLIENT_SECRET;
+
+  if (!code) {
+    return res.send(`
+      <html>
+        <body style="font-family:sans-serif;text-align:center;padding:50px;background:#0f172a;color:#fff;">
+          <script>
+            if (window.opener) {
+              window.opener.postMessage({ type: 'GITHUB_OAUTH_ERROR', error: '缺少认证授权码 (Code)' }, '*');
+              window.close();
+            }
+          </script>
+          <h3>授权失败</h3>
+          <p>未接收到 GitHub 授权码，请关闭此窗口并重试。</p>
+        </body>
+      </html>
+    `);
+  }
+
+  if (!clientId || !clientSecret) {
+    return res.send(`
+      <html>
+        <body style="font-family:sans-serif;text-align:center;padding:50px;background:#0f172a;color:#fff;">
+          <script>
+            if (window.opener) {
+              window.opener.postMessage({ type: 'GITHUB_OAUTH_ERROR', error: '服务端未配置 GITHUB_CLIENT_SECRET，请使用 Personal Access Token 进行绑定' }, '*');
+              window.close();
+            }
+          </script>
+          <h3>未配置 Client Secret</h3>
+          <p>请使用 GitHub Personal Access Token (PAT) 快速绑定。</p>
+        </body>
+      </html>
+    `);
+  }
+
+  try {
+    const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        client_id: clientId,
+        client_secret: clientSecret,
+        code,
+      }),
+    });
+
+    const tokenData = await tokenRes.json();
+    const token = tokenData.access_token;
+
+    if (!token) {
+      throw new Error(tokenData.error_description || '交换 GitHub Token 失败');
+    }
+
+    res.send(`
+      <html>
+        <body style="font-family:sans-serif;text-align:center;padding:50px;background:#0f172a;color:#fff;">
+          <script>
+            if (window.opener) {
+              window.opener.postMessage({ type: 'GITHUB_OAUTH_SUCCESS', token: ${JSON.stringify(token)} }, '*');
+              window.close();
+            } else {
+              window.location.href = '/';
+            }
+          </script>
+          <div style="max-width:400px;margin:40px auto;padding:24px;border-radius:16px;background:#1e293b;border:1px solid #334155;">
+            <h2 style="color:#10b981;margin-bottom:8px;">✓ GitHub 身份验证成功</h2>
+            <p style="color:#94a3b8;font-size:14px;">正在自动返回主页面并同步您的数据，此窗口即将自动关闭...</p>
+          </div>
+        </body>
+      </html>
+    `);
+  } catch (err: any) {
+    res.send(`
+      <html>
+        <body style="font-family:sans-serif;text-align:center;padding:50px;background:#0f172a;color:#fff;">
+          <script>
+            if (window.opener) {
+              window.opener.postMessage({ type: 'GITHUB_OAUTH_ERROR', error: ${JSON.stringify(err.message)} }, '*');
+              window.close();
+            }
+          </script>
+          <h3>身份验证失败</h3>
+          <p style="color:#ef4444;">${err.message}</p>
+        </body>
+      </html>
+    `);
   }
 });
 

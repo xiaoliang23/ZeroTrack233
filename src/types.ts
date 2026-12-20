@@ -1,3 +1,6 @@
+export type MarketState = "PRE" | "REGULAR" | "POST" | "CLOSED";
+export type TradingSession = "pre" | "regular" | "post";
+
 export interface Stock {
   symbol: string;
   name: string;
@@ -12,6 +15,16 @@ export interface Stock {
   changePercent?: number;
   history?: number[];
   lastUpdated?: number;
+  hasPrePostMarketData?: boolean;
+  marketState?: MarketState;
+  preMarketPrice?: number;
+  preMarketChange?: number;
+  preMarketChangePercent?: number;
+  preMarketTime?: number;
+  postMarketPrice?: number;
+  postMarketChange?: number;
+  postMarketChangePercent?: number;
+  postMarketTime?: number;
 }
 
 export interface Position {
@@ -27,6 +40,16 @@ export interface Position {
   sector?: string; // (pnl / totalCost) * 100
   dividends?: number; // Total dividends received (USD)
   history?: number[];
+  hasPrePostMarketData?: boolean;
+  marketState?: MarketState;
+  preMarketPrice?: number;
+  preMarketChange?: number;
+  preMarketChangePercent?: number;
+  preMarketTime?: number;
+  postMarketPrice?: number;
+  postMarketChange?: number;
+  postMarketChangePercent?: number;
+  postMarketTime?: number;
 }
 
 export interface Candle {
@@ -37,6 +60,7 @@ export interface Candle {
   close: number;
   volume: number;
   history?: number[];
+  session?: TradingSession;
 }
 
 export type ChartType = "candlestick" | "area" | "hollow" | "ohlc";
